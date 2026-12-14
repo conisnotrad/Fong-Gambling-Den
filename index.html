@@ -132,6 +132,9 @@ input[type=number]{width:80px}
 .sgrid{grid-column:2/-1;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:4px}
 .sgrid div{background:var(--surface-2);border-radius:8px;padding:5px 4px;text-align:center;min-width:0;border:1px solid transparent}
 .sgrid div.on{border-color:var(--jade)}
+.sgrid div.wide{grid-column:span 2}
+.board .rivals{grid-column:2/-1;margin:2px 0 0;font-size:13px;color:var(--muted);display:flex;flex-wrap:wrap;gap:2px 14px}
+.board .rivals b{color:var(--ink);font-weight:700}
 .sgrid b{display:block;font:16px/1.1 var(--display);font-variant-numeric:tabular-nums}
 .sgrid span{font-size:10.5px;color:var(--muted);font-weight:600;white-space:nowrap}
 .sortbar{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);font-weight:600}
@@ -301,7 +304,7 @@ function handDeltas(h, settings) {
   }
   return d;
 }
-const blankStats = id => ({ id, pts: 0, won: 0, paid: 0, played: 0, wins: 0, selfDraws: 0, dealIns: 0, draws: 0, fanTotal: 0, bestFan: 0, nights: new Set() });
+const blankStats = id => ({ id, pts: 0, won: 0, paid: 0, played: 0, wins: 0, selfDraws: 0, dealIns: 0, draws: 0, fanTotal: 0, bestFan: 0, nights: new Set(), paidTo: {}, gotFrom: {} });
 function statsFor(hands, settings, ids = []) {
   const m = {};
   const get = id => m[id] || (m[id] = blankStats(id));
@@ -311,6 +314,10 @@ function statsFor(hands, settings, ids = []) {
     if (h.draw || !h.winner) continue;
     const d = handDeltas(h, settings);
     for (const p in d) { const s = get(p); s.pts += d[p]; if (d[p] > 0) s.won += d[p]; else s.paid -= d[p]; }
+    for (const p in d) if (d[p] < 0) { // who paid whom, for Nemesis / Favourite victim
+      const x = get(p), wn = get(h.winner);
+      x.paidTo[h.winner] = (x.paidTo[h.winner] || 0) - d[p]; wn.gotFrom[p] = (wn.gotFrom[p] || 0) - d[p];
+    }
     const w = get(h.winner);
     w.wins++; w.fanTotal += h.fan; w.bestFan = Math.max(w.bestFan, h.fan);
     if (h.selfDraw) w.selfDraws++;
@@ -665,9 +672,12 @@ const STAT_SORTS = [
   ["played", "Hands played", s => s.played, "hands"],
   ["bestFan", "Best fan", s => s.bestFan, "best fan"],
   ["fanTotal", "Total fan", s => s.fanTotal, "total fan"],
+  ["winRate", "Win rate", s => winRate(s), "win rate"],
   ["won", "Points won", s => s.won, "won"],
   ["paid", "Points paid", s => s.paid, "paid"],
 ];
+// Win rate = wins ÷ hands played (draws count as hands played), as a whole %
+const winRate = s => s.played ? Math.round(100 * s.wins / s.played) : 0;
 const sortDef = () => STAT_SORTS.find(x => x[0] === ui.sort) || STAT_SORTS[0];
 // Re-order an already-ranked list by the chosen stat; ties keep the normal ranking order
 function sortStats(list) {
@@ -677,10 +687,19 @@ function sortStats(list) {
 }
 const sortBar = () => `<div class="sortbar"><label for="sortPick">Sort by</label><select id="sortPick" data-change="sortBy">${STAT_SORTS.map(([k, l]) =>
   `<option value="${k}" ${k === ui.sort ? "selected" : ""}>${l}</option>`).join("")}</select><button class="btn ghost" data-act="sortDir" aria-label="${ui.sortDir < 0 ? "Highest first, tap for lowest first" : "Lowest first, tap for highest first"}">${ui.sortDir < 0 ? "High ↓" : "Low ↑"}</button></div>`;
-function statGrid(s) {
-  const cell = (k, v, l, c = "") => `<div class="${ui.sort === k ? "on" : ""}"><b class="${c}">${v}</b><span>${l}</span></div>`;
+// Biggest amount in a {playerId: points} map; ties list every name
+function topRival(m) {
+  const best = Math.max(0, ...Object.values(m).map(r2));
+  if (!best) return null;
+  return { names: Object.keys(m).filter(id => r2(m[id]) === best).map(pname).sort().join(" & "), amt: best };
+}
+function statGrid(s, showNights) {
+  const cell = (k, v, l, c = "", wide = false) => `<div class="${ui.sort === k ? "on" : ""}${wide ? " wide" : ""}"><b class="${c}">${v}</b><span>${l}</span></div>`;
+  const nem = topRival(s.paidTo), vic = topRival(s.gotFrom);
   return `<div class="sgrid">${cell("wins", s.wins, "Wins")}${cell("selfDraws", s.selfDraws, "Self-draw")}${cell("dealIns", s.dealIns, "Discards")}${cell("played", s.played, "Hands")}
-    ${cell("bestFan", s.bestFan || "–", "Best fan")}${cell("fanTotal", s.fanTotal, "Total fan")}${cell("won", "+" + num(s.won), "Won", "pos")}${cell("paid", "−" + num(s.paid), "Paid", "neg")}</div>`;
+    ${cell("winRate", winRate(s) + "%", "Win rate")}${cell("bestFan", s.bestFan || "–", "Best fan")}${cell("fanTotal", s.fanTotal, "Total fan", "", !showNights)}${showNights ? cell("", s.nights.size, "Nights") : ""}
+    ${cell("won", "+" + num(s.won), "Won", "pos", true)}${cell("paid", "−" + num(s.paid), "Paid", "neg", true)}</div>
+    <p class="rivals"><span>Nemesis: ${nem ? `<b>${esc(nem.names)}</b> <span class="neg">(−${num(nem.amt)})</span>` : "–"}</span><span>Favourite victim: ${vic ? `<b>${esc(vic.names)}</b> <span class="pos">(+${num(vic.amt)})</span>` : "–"}</span></p>`;
 }
 // Scores boards show ranked players only, unless the viewer turns provisional players on
 function provFilter(list) { return ui.showProv ? list : list.filter(s => isRanked(s.id)); }
@@ -701,11 +720,13 @@ function boardRows(list, opts = {}) {
     const tieCtl = (tieUp || tieDown) ? ` <span class="badge warn">tied</span>` + (S.isAdmin && opts.T ? `<span class="tiebtns">${tieUp ? `<button data-act="tieSwap" data-t="${opts.T.id}" data-stage="${opts.stage}" data-i="${i}" data-dir="-1" aria-label="Move up">▲</button>` : ""}${tieDown ? `<button data-act="tieSwap" data-t="${opts.T.id}" data-stage="${opts.stage}" data-i="${i}" data-dir="1" aria-label="Move down">▼</button>` : ""}</span>` : "") : "";
     if (!opts.full) return `<li class="${opts.cut && i === opts.cut ? "cut" : ""}"><span class="rk">${i + 1}</span><span class="nm">${esc(pname(s.id))}${tieCtl}</span><span class="pts ${cls(s.pts)}">${fmt(s.pts)}</span><span class="meta">${meta}</span></li>`;
     // Scores boards: tap a player to open their stats; the big number shows whatever the board is sorted by
+    const quick = [`${s.wins} win${s.wins === 1 ? "" : "s"}`, `${s.selfDraws} self-draw${s.selfDraws === 1 ? "" : "s"}`, `${s.dealIns} discard${s.dealIns === 1 ? "" : "s"}`,
+      `${winRate(s)}% win rate`, `${s.fanTotal} total fan`, `${s.played} hand${s.played === 1 ? "" : "s"}`].join(" · ");
     const key = opts.full + ":" + s.id, open = !!ui.pOpen[key], [sk, , get, lab] = sortDef();
     const big = sk === "pts" ? `<span class="pts ${cls(s.pts)}">${fmt(s.pts)}</span>`
-      : `<span class="pts ${sk === "won" ? "pos" : sk === "paid" ? "neg" : ""}">${sk === "won" ? "+" : sk === "paid" ? "−" : ""}${num(get(s))}<small>${lab}</small></span>`;
-    return `<li class="tap" data-act="pOpen" data-key="${esc(key)}" role="button" tabindex="0" aria-expanded="${open}"><span class="rk">${i + 1}</span><span class="nm">${esc(pname(s.id))}${opts.noProv ? "" : provBadge(s.id)}</span>${big}${open ? statGrid(s)
-      : `<span class="meta">${meta} · <span class="pos">+${num(s.won)}</span> / <span class="neg">−${num(s.paid)}</span>${sk !== "pts" ? ` · net <span class="${cls(s.pts)}">${fmt(s.pts)}</span>` : ""}</span>`}</li>`;
+      : `<span class="pts ${sk === "won" ? "pos" : sk === "paid" ? "neg" : ""}">${sk === "won" ? "+" : sk === "paid" ? "−" : ""}${num(get(s))}${sk === "winRate" ? "%" : ""}<small>${lab}</small></span>`;
+    return `<li class="tap" data-act="pOpen" data-key="${esc(key)}" role="button" tabindex="0" aria-expanded="${open}"><span class="rk">${i + 1}</span><span class="nm">${esc(pname(s.id))}${opts.noProv ? "" : provBadge(s.id)}</span>${big}${open ? statGrid(s, opts.full === "all" || String(opts.full).startsWith("t-"))
+      : `<span class="meta">${quick} · <span class="pos">+${num(s.won)}</span> / <span class="neg">−${num(s.paid)}</span>${sk !== "pts" ? ` · net <span class="${cls(s.pts)}">${fmt(s.pts)}</span>` : ""}</span>`}</li>`;
   }).join("")}</ul>`;
 }
 const rulesNote = () => `<p class="muted small">Scored with ${esc(RULESETS[S.settings.ruleset]?.name)}; self-draw: ${esc((SELF_DRAW[S.settings.selfDraw] || SELF_DRAW.half).name.toLowerCase())}.</p>`;
@@ -970,6 +991,7 @@ const WIN_HANDS = [
   ["All Terminals and Honours", 2, "Pongs/kongs of only 1s, 9s and honour tiles.", "111m 999p 999s 777z 11z"],
   ["All Pongs", 3, "Four pongs/kongs and a pair of any tile.", "222m 555p 888s 333z 99p"],
   ["Half Flush", 3, "Four pongs/kongs/chows and a pair, using one suit plus honours.", "123p 456p 999p 222z 66z"],
+  ["Seven Pairs", 4, "Seven pairs of any tiles; two pairs can be the same tile. Concealed, except your final tile can come off a discard (no self-draw needed). The 4 fan already includes being concealed, so no extra Concealed Hand fan. Stacks with Half Flush and Full Flush, but pairs of honours or of 1s and 9s don't make All Honours or All Terminals.", "11m 44m 77p 22s 88s 22z +66z"],
   ["Little Three Dragons", 5, "Pongs/kongs of two dragons, with the third dragon as the pair. The other sets can be any pong/kong/chow.", "555z 666z 77z 123m 456p"],
   ["Full Flush", 7, "Pongs/kongs/chows and a pair from one suit only, no honours.", "123s 345s 678s 999s 22s"],
   ["Big Three Dragons", 8, "Pongs/kongs of all three dragons, plus one more pong/kong/chow and a pair of any tile.", "555z 666z 777z 234m 88p"],
@@ -1042,7 +1064,7 @@ function chickenPartyView() {
   const $ = v => `<span class="cash">$${v}</span>`;
   let h = jumpChips([["r-cp", "How it works"], ["r-cp-pay", "Payouts"], ["r-cp-ex", "Examples"], ["r-table", "Table rules"], ["r-tiles", "Tile guide"]]);
   h += `<section class="card cp" id="r-cp"><h2>Chicken Party <span class="tag">Cash game</span></h2>
-    <p>A quick cash game. <b>Any</b> winning hand counts, including chicken hands with no fan. Money changes hands on the spot.</p>
+    <p>A quick cash game. <b>Any</b> winning hand counts, including chicken hands with no fan and seven pairs. Money changes hands on the spot.</p>
     <p class="note small">Chicken Party isn't recorded in the app. Settle up at the table.</p>
     <ol class="steps">
       <li><div><b>Kongs pay straight away</b><p>Declare a kong, revealed or concealed, and each other player pays you ${$(5)} on the spot.</p>
